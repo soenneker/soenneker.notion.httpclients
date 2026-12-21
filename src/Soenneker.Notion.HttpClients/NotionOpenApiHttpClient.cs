@@ -16,9 +16,14 @@ public sealed class NotionOpenApiHttpClient : INotionOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _clientId = $"{nameof(NotionOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(NotionOpenApiHttpClient) + ":";
+    private readonly string _clientId = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://api.notion.com/";
+    private static readonly Uri _prodBaseAddress = new("https://api.notion.com/");
 
     public NotionOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,17 +33,18 @@ public sealed class NotionOpenApiHttpClient : INotionOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_clientId, (config: _config, baseUrl: _config["Notion:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_clientId, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Notion:ApiKey");
-            string authHeaderName = state.config["Notion:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["Notion:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
-            string apiVersion = state.config["Notion:ApiVersion"] ?? "2026-03-11";
+            string? baseUrl = config["Notion:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("Notion:ApiKey");
+            string authHeaderName = config["Notion:AuthHeaderName"] ?? "Authorization";
+            string? template = config["Notion:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string apiVersion = config["Notion:ApiVersion"] ?? "2026-03-11";
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
